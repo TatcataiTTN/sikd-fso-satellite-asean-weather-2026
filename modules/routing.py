@@ -75,6 +75,7 @@ def compute_skr_for_satellite(
     zeta_scale: float = ZETA_SCALE_DEF,
     Rb: float = RB_DEFAULT,
     H_S_km: float = H_S_KM_DEFAULT,
+    rain_fraction: float = None,
 ) -> dict:
     """
     Tính SKR cho một vệ tinh tại một điều kiện kênh và thời tiết cụ thể.
@@ -98,6 +99,13 @@ def compute_skr_for_satellite(
     zeta_scale  : DT threshold scale coefficient
     Rb          : raw bit rate (bps)
     H_S_km      : satellite altitude (km)
+    rain_fraction : tỷ lệ giờ có mưa (p_rain), dùng để trộn SKR_clear/
+                    SKR_rain. Mặc định None -> weather_model
+                    .RAIN_FRACTION_DEFAULT (0.15) vì hàm này không có
+                    city/month context để tra giá trị thật; caller có
+                    city/month (ví dụ get_city_params(...)['rain_fraction'])
+                    nên truyền giá trị thật vào đây thay vì để mặc định
+                    (M2 fix, GLOBECOM WS-03 peer review, 07/2026).
 
     Returns
     -------
@@ -115,6 +123,7 @@ def compute_skr_for_satellite(
     """
     from modules.channel_model import compute_channel, compute_hl
     from modules.sikd_performance import compute_sikd_performance
+    from modules.weather_model import RAIN_FRACTION_DEFAULT
 
     # Geometric + turbulence từ zenith angle
     ch = compute_channel(H_S_km, zenith_deg)
@@ -125,8 +134,9 @@ def compute_skr_for_satellite(
     #   State 1 (clear): R=0, V=V_km → hl_clear
     #   State 2 (rain):  R=R_mm_h, V=V_km → hl_rain
     #   State 3 (cloud): link OFF → SKR=0
-    # Probabilities: p_rain=0.15 (of non-cloud time), p_cloud, p_clear=1-P_cloud-p_rain
-    RAIN_FRAC = 0.15
+    # Probabilities: p_rain=rain_fraction (of non-cloud time), p_cloud,
+    # p_clear=1-P_cloud-p_rain
+    RAIN_FRAC = rain_fraction if rain_fraction is not None else RAIN_FRACTION_DEFAULT
 
     hl_clear = compute_hl(zeta_deg=zenith_deg, V_km=V_km, R_mm_h=0.0)
     hl_rain  = compute_hl(zeta_deg=zenith_deg, V_km=V_km, R_mm_h=R_mm_h)

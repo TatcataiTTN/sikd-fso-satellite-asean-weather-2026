@@ -55,9 +55,21 @@ Nguồn dữ liệu (cập nhật 03/07/2026 — 10 năm hourly, Task 1)
       không đo trực tiếp.
     - Provenance đầy đủ (ngày tải, toạ độ, ngưỡng, raw daily data):
       05_Code/data/real_climate_data.json + open_meteo_raw_daily.json
-    - rain_fraction (RAIN_FRACTION_DEFAULT, tỷ lệ giờ mưa trong ngày mưa):
-      vẫn giữ ước lượng 0.15 — Open-Meteo archive chỉ có dữ liệu ngày,
-      không đủ để suy ra phân bố trong ngày.
+    - rain_fraction : cập nhật 15/07/2026 (M2 fix, GLOBECOM WS-03 peer
+      review) — trước đây dùng RAIN_FRACTION_DEFAULT=0.15 cố định cho
+      toàn bộ 8 thành phố x 12 tháng (chưa chính xác, xem lịch sử ngay
+      dưới); giờ tính THẬT theo (city, month) từ chuỗi hourly precip_mm
+      đã có sẵn (modules/weather_stats.rain_hour_fraction(), ngưỡng
+      RAIN_HOUR_MM_MIN=0.1mm/h) — không cần fetch dữ liệu mới. Giá trị
+      thật dao động 0.047-0.620 (trung bình 0.308), gần gấp đôi ước lượng
+      0.15 cũ. get_city_params()/compute_reliability_metrics() mặc định
+      dùng giá trị thật này (rain_fraction=None); RAIN_FRACTION_DEFAULT
+      chỉ còn là fallback nếu thiếu file hourly. Lưu ý: metric chính thức
+      duy nhất của bài, Availability A = p_clear+p_rain = 1-P_cloud,
+      KHÔNG phụ thuộc rain_fraction (bất biến với mọi giá trị hợp lệ) —
+      fix này ảnh hưởng R_mm_h/SKR_eff-theo-mùa và K_day (đã bị loại khỏi
+      formal metrics, Task 17), không đổi Availability đã báo cáo trong
+      main.tex.
 
 Thành phố hỗ trợ
 ----------------
@@ -88,9 +100,36 @@ CityName = Literal[
 # Constants
 # ---------------------------------------------------------------------------
 RAIN_FRACTION_DEFAULT = 0.15
-"""Fraction of hours in a month that it actually rains (tropical average).
-   R_mm_h = R_mm_month / (30 × 24 × RAIN_FRACTION)
-   0.15 ≈ 3.6 h/day — typical for humid tropical convective rain."""
+"""Fallback fraction of hours in a month that it actually rains, used ONLY
+   if the real per-city/month value (see _real_rain_fraction below) cannot
+   be computed (e.g. missing raw ERA5 file). Superseded as the operating
+   default by real data as of the M2 fix (GLOBECOM WS-03 peer review,
+   07/2026): real values range 0.047-0.620 across the 8 cities x 12
+   months, roughly double this flat estimate on average (0.308 mean) --
+   see modules/weather_stats.rain_hour_fraction().
+   R_mm_h = R_mm_month / (30 × 24 × RAIN_FRACTION)"""
+
+_rain_fraction_cache: dict = {}
+
+
+def _real_rain_fraction(city_key: str, month: int) -> float:
+    """Real per-(city, month) fraction of hours with measurable
+    precipitation, from the actual ERA5 hourly record (modules/weather_stats
+    .rain_hour_fraction), replacing the flat RAIN_FRACTION_DEFAULT tropical
+    average. Falls back to RAIN_FRACTION_DEFAULT if the raw hourly file is
+    unavailable, so this module still works in environments without
+    data/raw/ (e.g. a minimal test fixture)."""
+    if city_key not in _rain_fraction_cache:
+        try:
+            from modules.weather_stats import rain_hour_fraction
+            _rain_fraction_cache[city_key] = rain_hour_fraction(city_key)
+        except Exception:
+            _rain_fraction_cache[city_key] = None
+    fractions = _rain_fraction_cache[city_key]
+    if fractions is None:
+        return RAIN_FRACTION_DEFAULT
+    value = float(fractions[month - 1])
+    return value if value > 0.0 else RAIN_FRACTION_DEFAULT
 
 MONTHS = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -313,7 +352,7 @@ def rain_mm_month_to_mm_h(
 def get_city_params(
     city: str,
     month: int,
-    rain_fraction: float = RAIN_FRACTION_DEFAULT,
+    rain_fraction: float = None,
 ) -> dict:
     """
     Lấy tham số thời tiết trung bình cho một thành phố và tháng cụ thể.
@@ -324,7 +363,12 @@ def get_city_params(
                    Hỗ trợ: hanoi, hcmc, danang, bangkok, singapore,
                             manila, jakarta, kuala_lumpur
     month        : tháng (1–12)
-    rain_fraction: tỷ lệ giờ có mưa (dùng để convert mm/month → mm/h)
+    rain_fraction: tỷ lệ giờ có mưa (dùng để convert mm/month → mm/h).
+                   Mặc định None -> dùng giá trị THẬT theo (city, month) từ
+                   ERA5 hourly (modules/weather_stats.rain_hour_fraction),
+                   thay cho hằng số RAIN_FRACTION_DEFAULT=0.15 cố định
+                   trước đây (M2 fix, GLOBECOM WS-03 peer review, 07/2026).
+                   Truyền một float cụ thể để override (ví dụ trong test).
 
     Returns
     -------
@@ -336,6 +380,7 @@ def get_city_params(
         city       : tên thành phố (normalized)
         month      : tháng (1–12)
         month_name : tên tháng (Jan, Feb, ...)
+        rain_fraction : tỷ lệ giờ có mưa thực tế đã dùng (mới, để truy vết)
     """
     city_key = city.lower().replace(" ", "_").replace("-", "_")
     if city_key not in ASEAN_CLIMATE_DATA:
@@ -344,6 +389,9 @@ def get_city_params(
         )
     if not 1 <= month <= 12:
         raise ValueError(f"Month must be 1–12, got {month}")
+
+    if rain_fraction is None:
+        rain_fraction = _real_rain_fraction(city_key, month)
 
     R_mm_month, V_km, P_cloud = ASEAN_CLIMATE_DATA[city_key][month - 1]
     R_mm_h = rain_mm_month_to_mm_h(R_mm_month, rain_fraction)
@@ -356,12 +404,13 @@ def get_city_params(
         "city":       city_key,
         "month":      month,
         "month_name": MONTHS[month - 1],
+        "rain_fraction": rain_fraction,
     }
 
 
 def get_all_months(
     city: str,
-    rain_fraction: float = RAIN_FRACTION_DEFAULT,
+    rain_fraction: float = None,
 ) -> list[dict]:
     """
     Lấy tham số thời tiết cho tất cả 12 tháng của một thành phố.
@@ -456,7 +505,7 @@ def compute_seasonal_hl(
     zeta_deg: float,
     lambda_nm: float = 1550.0,
     H_U_km: float = 0.0,
-    rain_fraction: float = RAIN_FRACTION_DEFAULT,
+    rain_fraction: float = None,
 ) -> dict:
     """
     Tính hệ số suy hao khí quyển hl theo điều kiện thời tiết tháng.
@@ -674,7 +723,7 @@ def compute_annual_stats(
 # RELIABILITY METRICS (for GLOBECOM WS-03 paper)
 # ============================================================
 
-def compute_reliability_metrics(city, month, skr_eff_kbps=None, rain_fraction=0.15):
+def compute_reliability_metrics(city, month, skr_eff_kbps=None, rain_fraction=None):
     """
     Compute formal reliability metrics for a given city/month.
 
@@ -686,8 +735,14 @@ def compute_reliability_metrics(city, month, skr_eff_kbps=None, rain_fraction=0.
         Month number (1-12)
     skr_eff_kbps : float, optional
         Effective SKR in kbps (if None, K_day not computed)
-    rain_fraction : float
-        Fraction of non-cloud time that is rainy (default 0.15)
+    rain_fraction : float, optional
+        Fraction of non-cloud time that is rainy. Default None -> real
+        per-(city, month) value from ERA5 hourly data (M2 fix, GLOBECOM
+        WS-03 peer review, 07/2026), replacing the flat 0.15 used before.
+        Note: A and P_out below do not depend on this value (p_clear+p_rain
+        = 1-P_cloud identically, for any rain_fraction in (0,1]) -- only
+        K_day (not a formal metric reported in the paper, see
+        CLAUDE.md "K_day removed as formal metric, Task 17") is affected.
 
     Returns
     -------
@@ -701,6 +756,7 @@ def compute_reliability_metrics(city, month, skr_eff_kbps=None, rain_fraction=0.
     """
     params = get_city_params(city, month, rain_fraction=rain_fraction)
     P_cloud = params['P_cloud']
+    rain_fraction = params['rain_fraction']
 
     p_rain = min(rain_fraction, 1.0 - P_cloud)
     p_clear = max(0.0, 1.0 - P_cloud - p_rain)

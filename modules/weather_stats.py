@@ -184,6 +184,50 @@ def load_hourly_rain_climatology(city: str) -> np.ndarray:
     return matrix
 
 
+RAIN_HOUR_MM_MIN = 0.1  # mm/h -- standard "measurable precipitation" hourly
+                        # threshold, distinct from scripts/01_fetch_weather_era5.py's
+                        # RAIN_DAY_MM_MIN=1.0 (a DAILY total threshold, used there to
+                        # flag "rain days", not "rain hours").
+
+
+def _rain_hour_fraction_cache_path(city: str) -> str:
+    return os.path.join(CACHE_DIR, f"rain_hour_fraction_{city}.npy")
+
+
+def rain_hour_fraction(city: str) -> np.ndarray:
+    """Fraction of hours per calendar month (across the full 2015-2024
+    record) with precip_mm >= RAIN_HOUR_MM_MIN -> shape (12,), months 1-12.
+
+    This answers "what fraction of this month's HOURS does it actually
+    rain", the quantity modules/weather_model.py's 3-state weather split
+    needs for p_rain, computed directly from the real ERA5 hourly
+    precipitation series -- replacing the flat RAIN_FRACTION_DEFAULT=0.15
+    tropical-average assumption used for every city and month before this
+    (see modules/weather_model.py history and 08_Questions_to_Dr_Minh.md
+    M2 / GLOBECOM WS-03 peer review, 07/2026). Distinct from
+    scripts/01_fetch_weather_era5.py's per-city/month `rain_fraction` field
+    in data/real_climate_data.json, which is a DAY-level statistic
+    (fraction of days with >= 1mm total precipitation) -- not the same
+    physical quantity as "fraction of hours actively raining", which is
+    what rain_mm_month_to_mm_h's rain_fraction parameter represents."""
+    cache_path = _rain_hour_fraction_cache_path(city)
+    if os.path.exists(cache_path):
+        return np.load(cache_path)
+
+    df = _load_raw_hourly(city)
+    month = df['time_local'].dt.month.values
+    is_raining = (df['precip_mm'].values >= RAIN_HOUR_MM_MIN).astype(float)
+
+    fractions = np.zeros(12)
+    for m_idx in range(12):
+        mask = month == (m_idx + 1)
+        if mask.any():
+            fractions[m_idx] = is_raining[mask].mean()
+
+    np.save(cache_path, fractions)
+    return fractions
+
+
 def diurnal_amplitude(city: str, month: int) -> float:
     """max - min of the 24-hour P_cloud profile for the given calendar
     month (1-12)."""

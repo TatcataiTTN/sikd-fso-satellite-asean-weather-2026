@@ -38,6 +38,7 @@ References
     [P2] Vu, PTIT 2025, Eq. 1–31
 """
 
+import os
 import numpy as np
 from numpy.polynomial.hermite import hermgauss
 from scipy.special import erfc
@@ -119,12 +120,35 @@ def compute_noise(
 
     Công thức từng thành phần [P2, Eq. 5-6]:
 
-        σ²_shot   = 2q · Re · (1/2)·PT·mK·hg·hl · Δf     [P2 Eq.23: coefficient 1/2]
+        σ²_shot   = 2q · Re · (1/2)·PT·hg·hl · Δf         [P2 Eq.8: total DC photocurrent, NOT mK-scaled]
         σ²_thermal = (4·kB·T / RL) · Δf
         σ²_bg     = 2q · Re · Pbg · Δf
-        σ²_CT     = (Re·PT·mD·hg·hl)² · 10^(-Iso/10) / 2  [P2 Eq.6, sau khi qua optical channel]
+        σ²_CT     = (Re·PT·mD·hg·hl)² · 10^(-Iso/10) / 8  [P2 Eq.6, sau khi qua optical channel]
 
     với Δf = Rb/2 (efficient bandwidth).
+
+    FIXED in 05_Code_v3 (see Concerning_part_RESPONSE.md TASK-05): shot noise
+    previously used P_signal = 0.5*PT*mK*hg*hl (scaled by the key-channel
+    modulation index mK=0.05), which understated shot noise by ~1/mK = 20x.
+    Physically, shot noise is set by the TOTAL mean photocurrent at the
+    shared photodetector (the DC "1" term of Eq. 3.1's photocurrent
+    expression i_r = 0.5*Re*PT*h(t)*[1 + mK*sK + mD*sD] + n), not by any one
+    subcarrier's modulation depth -- both the key and data channels are
+    demultiplexed AFTER photodetection (RF splitter + BPF, Fig. 3.1), so the
+    photodetector itself sees the full received optical power regardless of
+    mK. Cross-checked directly against Vu et al. 2022 Eq. (8), which uses
+    P_T*h_g*h_l (unscaled by any modulation index) for shot noise.
+
+    FIXED in 05_Code_v3, second round (see Concerning_part_RESPONSE_ver2.md
+    TASK-11): sigma2_CT previously divided by 2, not 8. Eq. 3.1's
+    photocurrent already carries a leading 1/2 prefactor, so the data
+    channel's own oscillating term has amplitude (1/2)*Re*PT*mD*hg*hl, not
+    Re*PT*mD*hg*hl; the variance of a sinusoid of amplitude A is A^2/2, so
+    the self-consistent crosstalk variance is
+    [(1/2)*Re*PT*mD*hg*hl]^2/2 = (Re*PT*mD*hg*hl)^2/8, a factor of 4 (+6 dB)
+    smaller than the previous /2 form. The old, too-large crosstalk term
+    made every reported QBER/SKR number conservative (understating true
+    performance), not optimistic.
 
     Parameters
     ----------
@@ -152,15 +176,17 @@ def compute_noise(
     """
     delta_f = Rb / 2.0
 
-    # Signal power at receiver (mean photocurrent, coefficient 1/2 per Paper 2 Eq.23)
-    P_signal = 0.5 * PT * mK * hg * hl
+    # Total DC signal power at the shared photodetector (the "1" term of
+    # Eq. 3.1), NOT scaled by mK -- shot noise is set by total photocurrent,
+    # not by the key channel's own modulation depth (see docstring above).
+    P_signal_dc = 0.5 * PT * hg * hl
 
-    sigma2_shot    = 2.0 * Q_ELECTRON * Re * P_signal * delta_f
+    sigma2_shot    = 2.0 * Q_ELECTRON * Re * P_signal_dc * delta_f
     sigma2_thermal = (4.0 * K_BOLTZMANN * T / RL) * delta_f
     sigma2_bg      = 2.0 * Q_ELECTRON * Re * Pbg * delta_f
     # Crosstalk: RF leakage at f1 after optical channel, P2 Eq.6
-    # iCT = Re·PT·mD·hg·hl·10^(-Iso/20)·cos(...) → σCT² = (Re·PT·mD·hg·hl)²·10^(-Iso/10)/2
-    sigma2_CT      = (Re * PT * mD * hg * hl)**2 * 10.0**(-Iso_dB / 10.0) / 2.0
+    # iCT = (1/2)·Re·PT·mD·hg·hl·10^(-Iso/20)·cos(...) → σCT² = (Re·PT·mD·hg·hl)²·10^(-Iso/10)/8
+    sigma2_CT      = (Re * PT * mD * hg * hl)**2 * 10.0**(-Iso_dB / 10.0) / 8.0
 
     sigma2_total = sigma2_shot + sigma2_thermal + sigma2_bg + sigma2_CT
 
@@ -368,34 +394,47 @@ def compute_SKR(
     Psift: float,
     QBER: float,
     chi_E: float = 0.0,
-    reconciliation_eff: float = 1.0,
+    ec_inefficiency: float = 1.0,
 ) -> float:
     """
     Tính normalized Secret Key Rate (bit/s/Hz).
 
-    Công thức [P2, Eq. 25]:
-        SKR_norm = Psift · [β · I(A;B) - χ(A:E)]
+    FIXED in 05_Code_v3 (see Concerning_part_RESPONSE.md TASK-01): the previous
+    formula SKR_norm = Psift*[I(A;B) - chi_E] with I(A;B) = 1-H2(Q) is missing
+    the error-correction (reconciliation) leakage term that must be subtracted
+    even when chi_E = 0 -- Alice and Bob still have to run error correction to
+    agree on a shared string, and that reconciliation step reveals f_EC*H2(Q)
+    bits over the public channel (Slepian-Wolf bound, f_EC=1 for ideal/100%-
+    efficient reconciliation). Without it, the formula only reaches 0 at
+    QBER=50%, contradicting this project's own stated "SKR=0 whenever QBER
+    >= 11%" claim (Shor-Preskill BB84 threshold). The corrected formula is
+    the standard GLLP/Shor-Preskill asymptotic rate:
 
-    với:
-        I(A;B) ≈ 1 - H(QBER)   (mutual information, binary entropy approx)
-        χ(A:E)                  (Holevo information of Eve, default 0)
-        β                       (reconciliation efficiency, default 1)
+        SKR_norm = Psift * [I(A;B) - f_EC*H2(QBER) - chi_E]
+                 = Psift * [1 - (1+f_EC)*H2(QBER) - chi_E]
 
-    SKR = 0 nếu QBER vượt ngưỡng bảo mật (I(A;B) ≤ χ(A:E)).
+    which, at f_EC=1 (100% reconciliation efficiency, the assumption used by
+    the primary cited source, Vu et al. 2022, "we assume 100% error
+    correction efficiency (mu=1)"), reduces to the well-known
+    SKR_norm = Psift*[1 - 2*H2(QBER) - chi_E], correctly reaching 0 at
+    QBER ~= 11% when chi_E=0.
 
     Parameters
     ----------
     Psift            : sift probability
     QBER             : quantum bit error rate
     chi_E            : Holevo information of Eve (0 = no eavesdropping assumed)
-    reconciliation_eff: error reconciliation efficiency β ∈ (0, 1]
+    ec_inefficiency  : error-correction inefficiency f_EC >= 1 (1.0 = ideal/
+                       100%-efficient reconciliation, matching Vu et al. 2022)
 
     Returns
     -------
-    SKR_norm : normalized SKR (bit/s/Hz), ≥ 0
+    SKR_norm : normalized SKR (bit/s/Hz), >= 0
     """
-    I_AB = 1.0 - binary_entropy(QBER)
-    raw  = Psift * (reconciliation_eff * I_AB - chi_E)
+    H2 = binary_entropy(QBER)
+    I_AB = 1.0 - H2
+    ec_leak = ec_inefficiency * H2
+    raw = Psift * (I_AB - ec_leak - chi_E)
     return max(0.0, raw)
 
 
@@ -404,7 +443,7 @@ def compute_SKR_bps(
     QBER: float,
     Rb: float = RB_DEFAULT,
     chi_E: float = 0.0,
-    reconciliation_eff: float = 1.0,
+    ec_inefficiency: float = 1.0,
 ) -> float:
     """
     Tính Secret Key Rate tuyệt đối (bps).
@@ -417,13 +456,13 @@ def compute_SKR_bps(
     QBER             : quantum bit error rate
     Rb               : raw bit rate (bps)
     chi_E            : Holevo information of Eve
-    reconciliation_eff: reconciliation efficiency
+    ec_inefficiency  : error-correction inefficiency f_EC >= 1 (see compute_SKR)
 
     Returns
     -------
     SKR_bps : secret key rate (bps)
     """
-    return compute_SKR(Psift, QBER, chi_E, reconciliation_eff) * Rb
+    return compute_SKR(Psift, QBER, chi_E, ec_inefficiency) * Rb
 
 
 # ---------------------------------------------------------------------------
@@ -487,7 +526,7 @@ def compute_sikd_performance(
     hl: float,
     sigma_X2: float,
     PT: float = 1.0,
-    mK: float = 0.05,
+    mK: float = float(os.environ.get('SIKD_MK_OVERRIDE', 0.05)),
     mD: float = 0.5,
     Iso_dB: float = ISO_DEFAULT,
     zeta_scale: float = 2.0,

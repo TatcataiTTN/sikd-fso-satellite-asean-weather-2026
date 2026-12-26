@@ -44,9 +44,12 @@ class TestEvaluateSplit:
 
     def test_default_split_matches_existing_pipeline(self):
         # m_K=0.05, m_D=0.5 is the current system operating point; SKR must
-        # be within 10% of the verified 13,280 kbps at zenith 45° clear sky.
+        # be within 10% of the verified 20,710 kbps at zenith 45° clear sky
+        # (A10_skr_formula_correction, 18/12/2026: corrected GLLP/Shor-Preskill
+        # SKR formula + geometric-loss coefficient; supersedes the pre-fix
+        # 13,280 kbps figure this test used to check against).
         out = ps.evaluate_split(0.05, 0.5, HG, HL, SX2)
-        assert out["SKR_kbps"] == pytest.approx(13280, rel=0.10)
+        assert out["SKR_kbps"] == pytest.approx(20710, rel=0.10)
 
     def test_more_key_power_no_worse_skr_at_low_crosstalk(self):
         lo = ps.evaluate_split(0.02, 0.5, HG, HL, SX2)

@@ -75,6 +75,7 @@ H_ATM_KM          = 20.0       # km — effective atmospheric height (Beer-Lambe
 H_ATM_M           = 20_000.0   # m
 W_WIND_DEFAULT     = 21.0      # m/s — high-altitude wind speed (H-V model)
 CN2_0_DEFAULT      = 1.7e-14   # m^(-2/3) — moderate ground turbulence
+R_EARTH_KM         = 6371.0    # km — mean Earth radius (spherical slant-range geometry)
 
 
 # ---------------------------------------------------------------------------
@@ -130,9 +131,30 @@ def compute_hg(
 
     hg(0; L) = A0 = [erf(νR)]²
 
-    where νR = √2 · aR / wL
+    where νR = √(π/2) · aR / wL
 
     [Paper 1, Eq. 13 / Paper 2, Eq. 11]
+
+    FIXED in 05_Code_v3 (see Concerning_part_RESPONSE_ver2.md TASK-02 and
+    TASK-03): two corrections to how L and νR were computed, found by
+    reading the primary cited source (Vu et al. 2022) directly and by
+    cross-checking against the spherical slant-range formula already used
+    elsewhere in this codebase (link_geometry.slant_range_km,
+    orbital_mechanics.compute_slant_path).
+
+    1. νR coefficient: previously √2·aR/wL. Vu et al. 2022's own Eq. for
+       ν_U (Section IV, following their Eq. 13) reads
+       ν_U = √π·a_U / (√2·ω_L) = √(π/2)·a_U/ω_L ≈ 1.2533·a/w, not
+       √2·a/w ≈ 1.4142·a/w. The old coefficient made hg optimistic by
+       (1.4142/1.2533)^2 ≈ 1.27× (+1.05 dB).
+    2. Slant range L: previously flat-Earth L = H_S/cos(zeta), inconsistent
+       with the spherical geometry already used for ground-coverage radius
+       (Eq. 3.6) and orbital pass computation elsewhere in this codebase.
+       Now uses the same spherical slant-range formula, in terms of
+       elevation angle eps = 90 - zeta:
+           L = sqrt(R_E^2*sin^2(eps) + 2*R_E*H_S + H_S^2) - R_E*sin(eps)
+       At eps=30 deg this gives L=992.8 km, not the flat-Earth 1100 km
+       (an 11% path-length difference that fed directly into wL and hg).
 
     Parameters
     ----------
@@ -151,12 +173,15 @@ def compute_hg(
     lambda_m = lambda_nm * 1e-9
     theta_C  = theta_C_urad * 1e-6
     zeta     = np.radians(zeta_deg)
+    eps      = np.pi / 2.0 - zeta               # elevation angle (rad)
 
     w0 = compute_beam_waist(lambda_m, theta_C)
-    L  = (H_S_km * 1e3) / np.cos(zeta)          # slant path (m)
+    R_E, H_S = R_EARTH_KM, H_S_km
+    L  = (np.sqrt(R_E**2 * np.sin(eps)**2 + 2.0 * R_E * H_S + H_S**2)
+          - R_E * np.sin(eps)) * 1e3            # spherical slant path (m)
     wL = compute_beam_radius(w0, L, lambda_m)
 
-    nu_R = np.sqrt(2.0) * a_R / wL
+    nu_R = np.sqrt(np.pi / 2.0) * a_R / wL
     A0   = erf(nu_R)**2
     return A0, wL, nu_R
 
@@ -351,11 +376,29 @@ def compute_rytov_variance(
     """
     Rytov variance — measure of turbulence strength.
 
-    σR² ≈ 0.56 · k^(7/6) · sec^(11/6)(ζ) · ∫ Cn²(h)·(h-HU)^(5/6) dh
+    σR² ≈ 2.25 · k^(7/6) · sec^(11/6)(ζ) · ∫ Cn²(h)·(h-HU)^(5/6) dh
 
     σX² = σR² / 4   (log-amplitude variance)
 
-    [Paper 1, Eq. 18 / Paper 2, Eq. 15]
+    FIXED in 05_Code_v3 (see Concerning_part_RESPONSE.md TASK-07): the
+    coefficient was previously 0.56, not 2.25. Independently cross-checked
+    against the standard plane-wave slant-path Rytov (scintillation-index)
+    variance formula used throughout the satellite-FSO literature (Andrews &
+    Phillips, "Laser Beam Propagation through Random Media" -- the source
+    this project already cites for the Hufnagel-Valley Cn2 profile below --
+    and confirmed independently via multiple other satellite-downlink FSO
+    papers): sigma_R^2 = 2.25 k^(7/6) sec^(11/6)(zeta) INT Cn2(h) h^(5/6) dh.
+    0.56 is close to 2.25/4, i.e. what the log-amplitude variance sigma_X^2
+    itself would be if computed directly from the plane-wave sigma_R^2
+    formula -- so the previous code was effectively computing sigma_X^2
+    under the "sigma_R2" name and then dividing by 4 a SECOND time when
+    deriving sigma_X2 below, understating turbulence-induced scintillation
+    by a further 4x (16x total vs. the intended sigma_X^2). The [Paper 1,
+    Eq. 18 / Paper 2, Eq. 15] citation this docstring previously carried was
+    also independently found to be wrong: Vu et al. 2022 Eq. (15) is the
+    Kruse/Kim atmospheric attenuation coefficient formula, not the Rytov
+    variance -- Vu et al. 2022 does not itself derive this formula's
+    coefficient, only cites the weak/moderate/strong regime thresholds.
 
     Parameters
     ----------
@@ -381,9 +424,20 @@ def compute_rytov_variance(
 
     # Start integration slightly above H_U to avoid (h-H_U)^(5/6) singularity at h=H_U
     h_start = H_U_m + 1.0
-    integral, _ = quad(integrand, h_start, H_S_m, limit=200)
+    # NEW FIX (A10, 18/12/2026, not yet in 05_Code_v3): quad() with NO
+    # breakpoints near h_start under-converges here by 7-28% (verified
+    # against the same call WITH breakpoints, and against an independent
+    # fixed-grid C++ port, across 200+ random (zeta_deg, H_S_km) points --
+    # see 13_Digital_Twin_SIKD/python_bridge/verify_against_python.py).
+    # scipy's own returned error estimate is often LARGER than the integral
+    # value at the default call, a red flag the original code never checked.
+    # The integrand's curvature is concentrated near h_start (100-1500 m
+    # decay scales); breakpoints there let quad's adaptive algorithm resolve
+    # it properly instead of treating the whole ~5-6x10^5 m domain uniformly.
+    bp = [h_start + d for d in (9, 99, 999, 1999, 4999, 9999, 49999) if h_start + d < H_S_m]
+    integral, _ = quad(integrand, h_start, H_S_m, points=bp, limit=500)
 
-    sigma_R2 = 0.56 * k**(7.0 / 6.0) * (1.0 / np.cos(zeta))**(11.0 / 6.0) * integral
+    sigma_R2 = 2.25 * k**(7.0 / 6.0) * (1.0 / np.cos(zeta))**(11.0 / 6.0) * integral
     sigma_X2 = 0.25 * sigma_R2
     return sigma_R2, sigma_X2
 

@@ -154,7 +154,8 @@ class TestPairScheduler:
     def test_greedy_near_ilp_on_small_instance(self, small_pass_schedule):
         passes, pairs, demands = small_pass_schedule
         g = sch.schedule_pairs_greedy(passes, pairs, demands)
-        opt = sch.schedule_pairs_ilp(passes, pairs, demands)
+        opt, info = sch.schedule_pairs_ilp(passes, pairs, demands)
+        assert info["status"] == 0 and info["proven_optimal"]
         g_total = sum(sch.pair_key_totals(g, passes).values())
         o_total = sum(sch.pair_key_totals(opt, passes).values())
         assert g_total >= 0.95 * o_total  # <=5% optimality gap target (Task 13)

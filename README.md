@@ -1,15 +1,29 @@
-# SIKD/FSO Satellite QKD — Reproducible Code Package (Paper 3, GLOBECOM 2026)
+# SIKD/FSO Satellite QKD — Reproducible Code Package (Paper 1 + Paper 2)
 
 **Project:** Simultaneous Information and Key Distribution over LEO Satellite FSO Channels
-**Paper:** "Towards Reliable Satellite NTN Communications with Simultaneous Information and Quantum Key Distribution under Tropical Weather Dynamics" — IEEE GLOBECOM 2026 WS-10
-**Authors:** Trương Tuấn Nghĩa (USTH), TS. Vũ Quang Minh (QTALab, PTIT)
-**Date:** 2026-07-11
+**Paper 1:** "Weather-Aware Resource Allocation for Satellite Optical Wireless Communications with Simultaneous Information and Quantum Key Distribution" (venue not yet confirmed)
+**Paper 2:** "Weather-Aware Station-Satellite Matching and Pair-Key Allocation for a Shared ASEAN Quantum Key Distribution Network" (venue not yet confirmed)
+**Authors:** Trương Tuấn Nghĩa (USTH), Minh Q. Vu (QTALab, PTIT), Ngoc T. Dang (QTALab, PTIT)
+**Date:** 2026-12-26
 
-This package supersedes the paper-1/paper-2 code snapshot previously stored at this
-same path (see git history before this commit) with the current pipeline used for
-Paper 3: real ten-year ERA5 weather reanalysis, a live 1,019-satellite Starlink
-Shell-1 constellation, station-satellite scheduling algorithms (ALG-0/1/2), and an
-inter-satellite-link relay model.
+This package holds the shared physical-layer + scheduling pipeline used by both
+Paper 1 (physical-layer channel model, weather-aware per-step matching) and Paper 2
+(station-satellite scheduling algorithms ALG-0/1/2, inter-satellite-link relay,
+pair-key allocation), evaluated over a real ten-year ERA5/ERA5-Land weather record
+and a live 1,019-satellite Starlink Shell-1 constellation.
+
+**2026-12-18 formula correction:** `channel_model.py` and `sikd_performance.py`
+previously had 6 confirmed formula bugs plus 1 numerical-integration convergence
+bug (missing error-correction-leakage term in the secret-key-rate formula, a wrong
+geometric-loss coefficient, an inconsistent crosstalk-variance scaling, a flat-Earth
+slant-range approximation, an undersized Rytov-variance coefficient, and an
+under-converged turbulence integral — see the module docstrings for each). All
+are fixed in this snapshot; Paper 1's headline numbers have been updated
+accordingly (QBER=11% security crossing moves from ~37° to ~28.9° elevation).
+`modules/routing.py`, `schedulers.py`, `weather_model.py`, and `weather_stats.py`
+were updated in step (API changes, handover-cost modeling, real per-city/month
+rain fraction) and the test suite (`tests/`) was updated to match; all 304 tests
+pass against this snapshot.
 
 ---
 

@@ -308,9 +308,9 @@ class TestSKR:
         assert abs(skr2 / skr1 - 2.0) < 1e-6
 
     def test_reconciliation_reduces_SKR(self):
-        """β < 1 (imperfect reconciliation) → lower SKR."""
-        skr_perfect = compute_SKR(1e-3, 0.001, reconciliation_eff=1.0)
-        skr_imperfect = compute_SKR(1e-3, 0.001, reconciliation_eff=0.9)
+        """f_EC > 1 (imperfect/inefficient reconciliation) → lower SKR."""
+        skr_perfect = compute_SKR(1e-3, 0.001, ec_inefficiency=1.0)
+        skr_imperfect = compute_SKR(1e-3, 0.001, ec_inefficiency=1.1)
         assert skr_imperfect < skr_perfect
 
     def test_SKR_bps_equals_norm_times_Rb(self):
